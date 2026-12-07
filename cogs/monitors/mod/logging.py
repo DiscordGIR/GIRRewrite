@@ -150,7 +150,7 @@ class Logging(commands.Cog):
                 }
                 for attachment in message.attachments
             ],
-            "stickers": [sticker.name for sticker in message.stickers],
+            "stickers": [self._sticker_record(sticker) for sticker in message.stickers],
         }
         self._message_cache.move_to_end(message.id)
         while len(self._message_cache) > MESSAGE_CACHE_LIMIT:
@@ -227,7 +227,7 @@ class Logging(commands.Cog):
             parts.append("**Attachments**\n" + "\n".join(lines))
 
         if stickers:
-            parts.append("**Stickers**\n" + ", ".join(stickers))
+            parts.append("**Stickers**\n" + "\n".join(self._sticker_label(sticker) for sticker in stickers))
 
         body = "\n\n".join(parts) if parts else "*No text content*"
         link = f"\n\n[Link to message]({jump_url})" if jump_url else ""
@@ -236,6 +236,84 @@ class Logging(commands.Cog):
         if len(body) > limit:
             body = body[:max(limit - 3, 0)] + "..."
         return body + link
+
+    def _sticker_record(self, sticker) -> dict:
+        if isinstance(sticker, dict):
+            return sticker
+        if isinstance(sticker, str):
+            return {"name": sticker}
+        format_name = getattr(getattr(sticker, "format", None), "name", None)
+        return {
+            "id": getattr(sticker, "id", None),
+            "name": getattr(sticker, "name", None) or "sticker",
+            "url": getattr(sticker, "url", None),
+            "format": format_name,
+        }
+
+    def _sticker_label(self, sticker) -> str:
+        record = self._sticker_record(sticker)
+        name = record.get("name") or "sticker"
+        note = " (Lottie)" if record.get("format") == "lottie" else ""
+        url = record.get("url")
+        return f"[{name}]({url}){note}" if url else f"{name}{note}"
+
+    def _sticker_filename(self, name: str, sticker_id, extension: str) -> str:
+        cleaned = []
+        for char in name or "sticker":
+            if char.isalnum() or char in "-_":
+                cleaned.append(char)
+            elif char in " .":
+                cleaned.append("_")
+        base = "".join(cleaned).strip("_")[:40] or "sticker"
+        suffix = f"-{sticker_id}" if sticker_id else ""
+        return f"{base}{suffix}.{extension}"
+
+    def _sticker_image_urls(self, sticker) -> List[str]:
+        record = self._sticker_record(sticker)
+        sticker_id = record.get("id")
+        url = record.get("url")
+        format_name = record.get("format")
+        urls = []
+        if format_name == "lottie" and sticker_id:
+            # Lottie files are JSON animations. A PNG still is the viewable image.
+            urls.append(f"https://cdn.discordapp.com/stickers/{sticker_id}.png")
+        if url and not str(url).endswith(".json"):
+            urls.append(url)
+        elif format_name == "gif" and sticker_id:
+            urls.append(f"https://cdn.discordapp.com/stickers/{sticker_id}.gif")
+        elif sticker_id:
+            urls.append(f"https://cdn.discordapp.com/stickers/{sticker_id}.png")
+        unique = []
+        for candidate in urls:
+            if candidate not in unique:
+                unique.append(candidate)
+        return unique
+
+    def _image_extension(self, data: bytes) -> Optional[str]:
+        if data.startswith(b"\x89PNG"):
+            return "png"
+        if data.startswith(b"GIF8"):
+            return "gif"
+        if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            return "webp"
+        return None
+
+    async def _download_image_file(self, session: aiohttp.ClientSession, urls: List[str], filename_for) -> Optional[discord.File]:
+        for url in urls:
+            if not url:
+                continue
+            try:
+                async with session.get(url) as response:
+                    if response.status != 200:
+                        continue
+                    data = await response.read()
+            except (aiohttp.ClientError, TimeoutError):
+                continue
+            extension = self._image_extension(data)
+            if not data or len(data) > MAX_LOGGED_ATTACHMENT_BYTES or extension is None:
+                continue
+            return discord.File(BytesIO(data), filename=filename_for(extension))
+        return None
 
     async def _files_from_message(self, message: discord.Message) -> List[discord.File]:
         files = []
@@ -253,16 +331,40 @@ class Logging(commands.Cog):
                     continue
             if saved is not None:
                 files.append(saved)
+        if len(files) < 10 and message.stickers:
+            files.extend(await self._sticker_files(message.stickers, limit=10 - len(files)))
         return files
 
-    async def _files_from_snapshots(self, attachments) -> List[discord.File]:
+    async def _sticker_files(self, stickers, limit: int) -> List[discord.File]:
         files = []
-        if not attachments:
+        if limit <= 0 or not stickers:
             return files
-
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            for attachment in attachments:
+            seen = set()
+            for sticker in stickers:
+                if len(files) >= limit:
+                    break
+                record = self._sticker_record(sticker)
+                sticker_id = record.get("id")
+                if sticker_id is not None and sticker_id in seen:
+                    continue
+                if sticker_id is not None:
+                    seen.add(sticker_id)
+                saved = await self._download_image_file(
+                    session,
+                    self._sticker_image_urls(record),
+                    lambda extension, record=record: self._sticker_filename(record.get("name"), record.get("id"), extension),
+                )
+                if saved is not None:
+                    files.append(saved)
+        return files
+
+    async def _files_from_snapshots(self, attachments, stickers=None) -> List[discord.File]:
+        files = []
+        timeout = aiohttp.ClientTimeout(total=20)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for attachment in attachments or []:
                 if len(files) >= 10:
                     break
                 size = attachment.get("size") or 0
@@ -288,6 +390,8 @@ class Logging(commands.Cog):
                     filename=filename,
                     spoiler=bool(attachment.get("spoiler")),
                 ))
+        if stickers and len(files) < 10:
+            files.extend(await self._sticker_files(stickers, limit=10 - len(files)))
         return files
 
     async def _delete_audit_entry(self, guild: discord.Guild, channel_id: int, author_id: Optional[int]):
@@ -348,7 +452,7 @@ class Logging(commands.Cog):
             author_avatar = str(message.author.display_avatar)
             content = message.content or ""
             attachments = message.attachments
-            stickers = [sticker.name for sticker in message.stickers]
+            stickers = list(message.stickers)
             jump_url = message.jump_url
             channel_value = message.channel.mention
         elif snapshot is not None:
@@ -417,7 +521,7 @@ class Logging(commands.Cog):
             if message is not None:
                 files = await self._files_from_message(message)
             elif snapshot is not None:
-                files = await self._files_from_snapshots(snapshot["attachments"])
+                files = await self._files_from_snapshots(snapshot["attachments"], snapshot.get("stickers"))
         except (discord.HTTPException, aiohttp.ClientError, TimeoutError):
             files = []
 
@@ -457,6 +561,7 @@ class Logging(commands.Cog):
 
         members = []
         seen_members = set()
+        sticker_batch = []
         output = BytesIO()
         for message_id in sorted(payload.message_ids):
             message = cached_by_id.get(message_id)
@@ -469,7 +574,7 @@ class Logging(commands.Cog):
                 created = message.created_at.strftime("%B %d, %Y, %I:%M %p")
                 content = message.content or ""
                 attachment_urls = [attachment.url for attachment in message.attachments]
-                stickers = [sticker.name for sticker in message.stickers]
+                stickers = list(message.stickers)
             elif snapshot is not None:
                 author_name = snapshot["author_name"]
                 author_id = snapshot["author_id"]
@@ -477,7 +582,7 @@ class Logging(commands.Cog):
                 created = snapshot["created_at"].strftime("%B %d, %Y, %I:%M %p")
                 content = snapshot["content"] or ""
                 attachment_urls = [attachment["url"] for attachment in snapshot["attachments"] if attachment.get("url")]
-                stickers = snapshot["stickers"]
+                stickers = snapshot.get("stickers") or []
             else:
                 author_name = "Unknown"
                 author_id = message_id
@@ -487,6 +592,8 @@ class Logging(commands.Cog):
                 attachment_urls = []
                 stickers = []
 
+            sticker_batch.extend(stickers)
+
             if author_mention is not None and author_id not in seen_members:
                 seen_members.add(author_id)
                 members.append(author_mention)
@@ -495,8 +602,8 @@ class Logging(commands.Cog):
             string += content
             for url in attachment_urls:
                 string += f'\n{url}'
-            if stickers:
-                string += "\nStickers: " + ", ".join(stickers)
+            for sticker in stickers:
+                string += "\nSticker: " + self._sticker_label(sticker)
             string += "\n\n"
             output.write(string.encode('UTF-8'))
         output.seek(0)
@@ -522,6 +629,14 @@ class Logging(commands.Cog):
         embed.timestamp = datetime.now()
         await channel.send(embed=embed)
         await channel.send(file=discord.File(output, 'message.txt'))
+        # Discord allows 10 files per message. The transcript uses its own message,
+        # so this one can carry the sticker images from the batch.
+        sticker_files = await self._sticker_files(sticker_batch, limit=10)
+        if sticker_files:
+            try:
+                await channel.send(files=sticker_files)
+            except discord.HTTPException:
+                pass
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild, user: Union[discord.User, discord.Member]):
