@@ -24,11 +24,32 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             second = asyncio.create_task(pool.run(second_started.set))
             await asyncio.sleep(0.02)
             self.assertFalse(second_started.is_set())
+            self.assertEqual(pool.waiting, 1)
             release.set()
             await second
             self.assertTrue(second_started.is_set())
+            self.assertEqual(pool.waiting, 0)
+            self.assertGreater(pool.take_max_wait_seconds(), 0)
         finally:
             release.set()
+            await pool.close()
+
+    async def test_cancelled_waiter_is_counted_once_and_does_not_release_capacity(self):
+        pool = load_module("utils/worker.py").BlockingIOPool(workers=1)
+        await pool.slots.acquire()
+        try:
+            waiter = asyncio.create_task(pool.run(lambda: None))
+            await asyncio.sleep(0)
+            self.assertEqual(pool.waiting, 1)
+            waiter.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await waiter
+            self.assertEqual(pool.waiting, 0)
+            self.assertTrue(pool.slots.locked())
+            self.assertGreater(pool.take_max_wait_seconds(), 0)
+            self.assertEqual(pool.take_max_wait_seconds(), 0)
+        finally:
+            pool.slots.release()
             await pool.close()
 
     async def test_errors_propagate_and_capacity_is_reusable(self):
