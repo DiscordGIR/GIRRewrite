@@ -12,11 +12,25 @@ class BlockingIOPool:
         self.closed = False
         self.completed = 0
         self.total_seconds = 0.0
+        self.waiting = 0
+        self._max_wait_seconds = 0.0
+
+    def take_max_wait_seconds(self):
+        """Return and reset the longest wait that ended, including cancellations."""
+        maximum = self._max_wait_seconds
+        self._max_wait_seconds = 0.0
+        return maximum
 
     async def run(self, function, *args, **kwargs):
         if self.closed:
             raise RuntimeError("Worker pool is closed")
-        await self.slots.acquire()
+        queued = monotonic()
+        self.waiting += 1
+        try:
+            await self.slots.acquire()
+        finally:
+            self.waiting -= 1
+            self._max_wait_seconds = max(self._max_wait_seconds, monotonic() - queued)
         if self.closed:
             self.slots.release()
             raise RuntimeError("Worker pool is closed")
