@@ -22,19 +22,17 @@ class BoosterEmojis(commands.Cog):
             return
         if payload.member.bot:
             return
+        if payload.guild_id != cfg.guild_id or payload.channel_id != cfg.channels.booster_emoji:
+            return
+        if str(payload.emoji) not in ('✅', '❌'):
+            return
+
         channel = payload.member.guild.get_channel(payload.channel_id)
         try:
             msg = await channel.fetch_message(payload.message_id)
         except Exception:
             return
 
-
-        if not msg.guild.id == cfg.guild_id:
-            return
-        if payload.channel_id != cfg.channels.booster_emoji:
-            return
-        if not str(payload.emoji) in ['✅', '❌']:
-            return
         if not gatekeeper.has(payload.member.guild, payload.member, 5):
             await msg.remove_reaction(payload.emoji, payload.member)
             return
