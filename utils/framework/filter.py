@@ -8,27 +8,31 @@ from fold_to_ascii import fold
 from utils.framework import gatekeeper
 
 
+_SYMBOLS = (
+    u"абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
+    u"abBrdeex3nnKnmHonpcTyoxu4wwbbbeoRABBrDEEX3NNKNMHONPCTyOXU4WWbbbEOR",
+)
+_TRANSLATION = str.maketrans(*_SYMBOLS)
+_REMOVE_PUNCTUATION = str.maketrans('', '', string.punctuation)
+
+
 async def find_triggered_filters(input, member: discord.Member) -> List[FilterWord]:
     """
     BAD WORD FILTER
     """
-    symbols = (u"абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
-               u"abBrdeex3nnKnmHonpcTyoxu4wwbbbeoRABBrDEEX3NNKNMHONPCTyOXU4WWbbbEOR")
-
-    tr = {ord(a): ord(b) for a, b in zip(*symbols)}
-
-    input_lowercase = fold(input.translate(tr).lower()).lower().strip(":")   
+    input_lowercase = fold(input.translate(_TRANSLATION).lower()).lower().strip(":")
     folded_without_spaces = "".join(input_lowercase.split())
-    folded_without_spaces_and_punctuation = folded_without_spaces.translate(
-        str.maketrans('', '', string.punctuation))
+    folded_without_spaces_and_punctuation = folded_without_spaces.translate(_REMOVE_PUNCTUATION)
 
     if not input_lowercase:
         return []
-    # reported = False
 
     words_found = []
+    bypass = {}
     for word in await guild_service.get_filtered_words():
-        if gatekeeper.has(member.guild, member, word.bypass):
+        if word.bypass not in bypass:
+            bypass[word.bypass] = gatekeeper.has(member.guild, member, word.bypass)
+        if bypass[word.bypass]:
             continue
 
         filter_word_without_spaces = "".join(word.word.lower().split())
@@ -56,19 +60,16 @@ def has_only_silent_filtered_words(triggered_filter_words: List[FilterWord]):
 
 
 async def find_triggered_raid_phrases(input, member):
-    symbols = (u"абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ",
-               u"abBrdeex3nnKnmHonpcTyoxu4wwbbbeoRABBrDEEX3NNKNMHONPCTyOXU4WWbbbEOR")
-
-    tr = {ord(a): ord(b) for a, b in zip(*symbols)}
-
-    folded_message = fold(input.translate(tr).lower()).lower()
+    folded_message = fold(input.translate(_TRANSLATION).lower()).lower()
     folded_without_spaces = "".join(folded_message.split())
-    folded_without_spaces_and_punctuation = folded_without_spaces.translate(
-        str.maketrans('', '', string.punctuation))
+    folded_without_spaces_and_punctuation = folded_without_spaces.translate(_REMOVE_PUNCTUATION)
 
     if folded_message:
+        bypass = {}
         for word in await guild_service.get_raid_phrases():
-            if not gatekeeper.has(member.guild, member, word.bypass):
+            if word.bypass not in bypass:
+                bypass[word.bypass] = gatekeeper.has(member.guild, member, word.bypass)
+            if not bypass[word.bypass]:
                 if (word.word.lower() in folded_message) or \
                     (not word.false_positive and word.word.lower() in folded_without_spaces) or \
                         (not word.false_positive and word.word.lower() in folded_without_spaces_and_punctuation):

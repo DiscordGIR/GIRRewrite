@@ -235,8 +235,9 @@ class Filter(commands.Cog):
         return False
 
     async def scam_filter(self, message: discord.Message):
+        content = message.content.lower()
         for url in scam_cache.scam_jb_urls:
-            if url in message.content.lower():
+            if url in content:
                 embed = discord.Embed(
                     title="Fake or scam jailbreak", color=discord.Color.red())
                 embed.description = f"Your message contained the link to a **fake jailbreak** ({url}).\n\nIf you installed this jailbreak, remove it from your device immediately and try to get a refund if you paid for it. Jailbreaks *never* cost money and will not ask for any form of payment or survey to install them."
@@ -246,7 +247,7 @@ class Filter(commands.Cog):
                 return True
 
         for url in scam_cache.scam_unlock_urls:
-            if url in message.content.lower():
+            if url in content:
                 embed = discord.Embed(
                     title="Fake or scam unlock", color=discord.Color.red())
                 embed.description = f"Your message contained the link to a **fake unlock** ({url}).\n\nIf you bought a phone second-hand and it arrived iCloud locked, contact the seller to remove it [using these instructions](https://support.apple.com/en-us/HT201351), or get a refund.\n\nIf you or a relative are the original owner of the device and you can provide the original proof of purchase, Apple Support can remove the lock.\nPlease refer to these articles: [How to remove Activation Lock](https://support.apple.com/HT201441) or [If you forgot your iPhone passcode](https://support.apple.com/HT204306)."
